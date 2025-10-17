@@ -1,0 +1,39 @@
+import time
+import requests
+
+from utils.logger import logger
+
+
+def send_request(method: str, url: str, headers: dict, payload: dict | str = None) -> dict:
+    start_time = time.perf_counter()
+
+    logger.info(f"Gateway request URL: {url}")
+    logger.info(f"Gateway request params: {payload}")
+
+    try:
+        if method == "POST":
+            response = requests.post(url, headers=headers, json=payload, timeout=30)
+        else:
+            response = requests.get(url, headers=headers, timeout=30)
+        logger.info(f"Gateway response: {response.text}")
+
+        response.raise_for_status()
+        result = {
+            "status": "ok",
+            "status_code": response.status_code,
+            "response": response.json()
+        }
+    except requests.exceptions.HTTPError as http_err:
+        result = {
+            "status": "declined",
+            "reason": f"HTTP error: {str(http_err)}",
+            "body": http_err.response.json()
+        }
+    except requests.exceptions.RequestException as e:
+        result = {
+            "status": "error",
+            "error": f"Request error: {str(e)}"
+        }
+    result["duration"] = round(time.perf_counter() - start_time, 4)
+    return result
+
