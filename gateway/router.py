@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 
 from schemas.payment import PaymentRequest
 from schemas.status import GatewayStatus
@@ -22,6 +22,6 @@ async def status(data: GatewayStatus):
 
 
 @router.post("/callback")
-async def callback(data: GatewayCallback):
-    return await handle_callback(data)
+async def callback(data: GatewayCallback, authorization: str | None = Header(default=None)):
+    return await handle_callback(data, authorization)
 

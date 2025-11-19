@@ -1,18 +1,30 @@
-from datetime import datetime
+import json
+from datetime import datetime, timezone
 import copy
 
 from typing import Dict
 import config
 
-BANK_NAME = "Бакай Банк (Кыргызстан)"  # client requirement
+METHOD_LIST = {"card": "toCard", "sbp": "sbp"}
 
 
 def gateway_pay_body(business_data: Dict) -> Dict:
+
+    settings = business_data.get("settings", {})
+    customer = business_data.get("params", {}).get("customer")
+    payment = business_data.get("payment", {})
+    extra_return_param = business_data.get("params", {}).get("extra_return_param")
+
     return {
-        "orderId": business_data.get("payment", {}).get("token"),
-        "amount": business_data.get("payment", {}).get("amount") / 100,
-        "currency": business_data.get("payment", {}).get("currency"),
-        "webhook_url": f"{config.BASE_URL}/callback"
+        "clientID": customer.get("email"),
+        "clientIP": customer.get("ip") or payment.get("ip"),
+        "clientDateCreated": datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+        "paymentMethod": METHOD_LIST.get(extra_return_param.lower(), settings.get("method")),
+        "idTransactionMerchant": payment.get("token"),
+        "amount": payment.get("gateway_amount") / 100,
+        "integrationMerhcnatData": {
+            "webHook": f"{config.BASE_URL}/callback"
+        }
     }
 
 
@@ -35,13 +47,12 @@ def response_redirect_params(redirect_data: dict) -> Dict:
 
 def response_logs_params(kind: str, request_url: str, request_data: dict, response: dict) -> list:
     gateway_response = response.get("response") or response.get("body") or response
-
     return [
         {
-            "gateway": "Metricengine",
+            "gateway": "Pixelwave",
             "request": {
                 "url": request_url,
-                "params": mask_data(request_data)
+                "params": mask_data(request_data),
             },
             "status": response.get("status_code"),
             "response": mask_data(gateway_response),
@@ -52,27 +63,37 @@ def response_logs_params(kind: str, request_url: str, request_data: dict, respon
     ]
 
 
-def mask_data(data: dict) -> dict:
+def mask_data(data: dict | str) -> dict:
     masked = copy.deepcopy(data)
 
-    if "card_number" in masked:
-        pan = masked.get("card_number", "")
-        if len(pan) >= 10:
-            masked["card_number"] = f"{pan[:6]}******{pan[-4:]}"
-        else:
-            masked["card_number"] = "************"
+    if isinstance(masked, str):
+        try:
+            masked = json.loads(masked)
+        except json.decoder.JSONDecodeError:
+            return data
+
+    data = masked.get("data", {})
+
+    if data:
+        payment_details = masked.get("data", {}).get("paymentDetailsData", {})
+
+        if "number" in payment_details:
+            pan = payment_details.get("number", "")
+            if len(pan) >= 10:
+                payment_details["number"] = f"{pan[:6]}******{pan[-4:]}"
+            else:
+                payment_details["number"] = "************"
 
     return masked
 
 
 def gateway_status_param(data: dict) -> dict:
-    return {
-        "orderId" :data.get("payment").get("gateway_token")
-    }
+    return data.get("payment").get("gateway_token")
 
 
 def gateway_callback_body(data: dict) -> tuple[str | None, dict[str, str | int]]:
-    token = data.get("orderId")
+    token = data.get("id")
+
     response = {
         "response": "ok",
         "duration": 0.01, # dummy value for duration
@@ -82,7 +103,7 @@ def gateway_callback_body(data: dict) -> tuple[str | None, dict[str, str | int]]
     callback_body = {
         "status": status_mapping(data.get("status")),
         "currency": data.get("currency"),
-        "amount": data.get("amount") * 100,
+        "amount": int(data.get("amount") * 100),
         "logs": response_logs_params("callback", f"{config.BASE_URL}/callback", data, response)
     }
 
@@ -90,14 +111,16 @@ def gateway_callback_body(data: dict) -> tuple[str | None, dict[str, str | int]]
 
 
 def gateway_pay_response(request_type: str, response: dict, request_url: str, request_data: dict, redirect_data: dict) -> Dict:
-    gateway_response = response.get("response")
-    token = gateway_response.get("orderId")
-    result = status_mapping(gateway_response.get("status"))
+    gateway_response = response.get("response", {})
+    gateway_data = gateway_response.get("data", {})
+    gateway_token = gateway_data.get("id")
+
+    result = status_mapping(gateway_data.get("status"))
     requisite_object = requisite_data(gateway_response)
 
     response = {
         "status": "OK",
-        "gateway_token": token,
+        "gateway_token": gateway_token,
         "result": result,
         "requisites": requisite_object,
         "redirectRequest": response_redirect_params(redirect_data),
@@ -108,23 +131,27 @@ def gateway_pay_response(request_type: str, response: dict, request_url: str, re
 
 
 def requisite_data(response: dict) -> dict:
-        return {
-            "card": response.get("card_number", ""),
-            "holder": response.get("name", ""),
-            "bank_name": BANK_NAME
-        }
+    payment_details = response.get("data", {}).get("paymentDetailsData")
+
+    requisite_details = {
+        "holder": payment_details.get("nameMediator", ""),
+        "bank_name": payment_details.get("bankName", "")
+    }
+    if payment_details.get("paymentMethod") == METHOD_LIST.get('card'):
+        requisite_details["card"] = payment_details.get("number", "")
+    else:
+        requisite_details["pan"] = payment_details.get("number", "")
+    return requisite_details
+
 
 
 def gateway_status_response(response: dict, request_url: str, request_data: dict):
-    payment = response.get("response", {})
-    status = status_mapping(payment.get("status"))
-    amount = payment.get("amount") * 100
-    currency = payment.get("currency")
+    payment_data = response.get("response", {}).get("data", {})
+    status = status_mapping(payment_data.get("status"))
+    amount = payment_data.get("amount") * 100
+    currency = payment_data.get("currency")
 
-    if status == 'declined':
-        details = payment.get("message")
-    else:
-        details = f'Transaction is {status}'
+    details = f'Transaction is {status}'
 
     response = {
         "result": "OK",
@@ -138,8 +165,8 @@ def gateway_status_response(response: dict, request_url: str, request_data: dict
 
 
 def gateway_decline_response(response: dict, request_url: str, request_data: dict):
-    gateway_response = response.get("body")
-    reason = gateway_response.get("message") or response.get("reason")
+    gateway_response = response.get("response", {})
+    reason = gateway_response.get("result", {}).get("message")
 
     result = {
         "result": "OK",
@@ -153,13 +180,9 @@ def gateway_decline_response(response: dict, request_url: str, request_data: dic
 
 
 def status_mapping(status: str) -> str:
-    approved_status = "approved"
-    declined_status = "declined"
-
     mapping = {
-        "success": approved_status,
-        "failed": declined_status,
-        "error": declined_status
+        "success": "approved",
+        "failed": "declined"
     }
 
     return mapping.get(status, "pending")

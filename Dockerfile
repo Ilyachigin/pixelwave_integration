@@ -6,8 +6,8 @@ COPY requirements.txt ./
 COPY main.py ./
 
 RUN pip install --no-cache-dir -r requirements.txt
+RUN apt-get update && apt-get install -y sqlite3
 
 COPY . .
 
-EXPOSE 80
 

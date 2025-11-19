@@ -4,22 +4,24 @@ from typing import Optional, Dict, Any
 
 class PaymentInfo(BaseModel):
     token: str
-    amount: int
-    currency: str
-    product: str
-    order_number: str
+    gateway_amount: int
+    gateway_currency: str
+    ip: str
     merchant_private_key: str
     redirect_success_url: HttpUrl
     redirect_fail_url: HttpUrl
 
 
 class SettingsParams(BaseModel):
-    api_key: str
+    auth_token: str
+    callback_token: str
+    method: str
     wrapped_to_json_response: bool = False
 
 
 class ParamsObject(BaseModel):
     customer: Optional[Dict[str, Any]]
+    extra_return_param: Optional[str] = None
 
 
 class PaymentRequest(BaseModel):

@@ -2,6 +2,7 @@ import time
 import requests
 
 from utils.logger import logger
+from gateway.builder import mask_data
 
 
 def send_request(method: str, url: str, headers: dict, payload: dict | str = None) -> dict:
@@ -15,7 +16,7 @@ def send_request(method: str, url: str, headers: dict, payload: dict | str = Non
             response = requests.post(url, headers=headers, json=payload, timeout=30)
         else:
             response = requests.get(url, headers=headers, timeout=30)
-        logger.info(f"Gateway response: {response.text}")
+        logger.info(f"Gateway response: {mask_data(response.text)}")
 
         response.raise_for_status()
         result = {

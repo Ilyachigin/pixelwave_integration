@@ -25,19 +25,21 @@ db = DatabaseStorage()
 
 
 async def handle_pay(data: PaymentRequest):
-    url = f"{config.GATEWAY_URL}/v1/get-card"
+    url = f"{config.GATEWAY_URL}/host2host/payin"
     raw_data = data.model_dump(exclude_none=True)
 
     gateway_payload = gateway_pay_body(raw_data)
     bearer_token = raw_data.get("payment", {}).get("merchant_private_key")
 
     settings_param = raw_data.get("settings", {})
-    api_key = settings_param.get("api_key")
-    headers = headers_param(api_key)
+    auth_token = settings_param.get("auth_token")
+    headers = headers_param(auth_token)
 
     response = send_request('POST', url, headers, jsonable_encoder(gateway_payload))
-    if response.get('status') == 'ok':
-        database_insert(response.get('response'), bearer_token)
+    response_data = response.get('response', {}).get('data')
+    if response.get('status') == 'ok' and response_data:
+        callback_token = settings_param.get("callback_token")
+        database_insert(response_data, bearer_token, callback_token)
 
     redirect_data = {
         "wrapped_to_json_response": settings_param.get("wrapped_to_json_response"),
@@ -51,29 +53,32 @@ async def handle_pay(data: PaymentRequest):
 async def handle_status(data: GatewayStatus):
     raw_data = data.model_dump(exclude_none=True)
     gateway_token = gateway_status_param(raw_data)
-    url = f"{config.GATEWAY_URL}/v1/order/check"
+    url = f"{config.GATEWAY_URL}/operation/operation/platform/{gateway_token}"
 
-    api_key = raw_data.get("settings").get("api_key")
-    headers = headers_param(api_key)
+    auth_token = raw_data.get("settings").get("auth_token")
+    headers = headers_param(auth_token)
 
-    response = send_request('POST', url, headers, gateway_token)
+    response = send_request('GET', url, headers, gateway_token)
 
     return response_handler('status', response, url, gateway_token)
 
 
-async def handle_callback(data: GatewayCallback):
+async def handle_callback(data: GatewayCallback, authorization: str):
     raw_data = data.model_dump(exclude_none=True)
-    bearer_token = db.get_token(raw_data.get("orderId"))
+    bearer_token, jwt_token = db.get_token(raw_data.get("id"))
+    callback_auth = authorization.replace("Bearer", "").strip()
 
-    if bearer_token:
+    if bearer_token and callback_auth == jwt_token:
         gateway_token, callback_body = gateway_callback_body(raw_data)
 
         secure_data = merchant_token_encrypt(bearer_token, config.SIGN_KEY)
+
         jwt_payload = {
             **callback_body,
             "secure": secure_data
         }
-        jwt_token = callback_jwt(jwt_payload, config.SIGN_KEY)
+
+        jwt_token = jwt.encode(payload=jwt_payload, key=config.SIGN_KEY, algorithm="HS512")
         callback_headers = {
             "Authorization": f"Bearer {jwt_token}",
             "Content-Type": "application/json"
@@ -81,15 +86,21 @@ async def handle_callback(data: GatewayCallback):
 
         url = f"{config.BUSINESS_URL}/callbacks/v2/gateway_callbacks/{gateway_token}"
         send_request('POST', url, callback_headers, callback_body)
+
     return Response(content="ok", status_code=200)
 
 
-def callback_jwt(callback_body: dict, sign_key: str) -> str:
-    return jwt.encode(
-        payload=callback_body,
-        key=sign_key,
-        algorithm="HS512"
-    )
+def response_handler(request_type, response, url, body, redirect_data=None):
+    response_data = response.get("response", {})
+
+    if response["status"] == "ok" and response_data.get("result", {}).get("status") != "warning":
+        if request_type == "pay":
+            return gateway_pay_response(request_type, response, url, body, redirect_data)
+        elif request_type == "status":
+            return gateway_status_response(response, url, body)
+        return None
+    else:
+        return gateway_decline_response(response, url, body)
 
 
 def merchant_token_encrypt(merchant_token: str, sign_key: str) -> dict:
@@ -110,27 +121,17 @@ def merchant_token_encrypt(merchant_token: str, sign_key: str) -> dict:
     }
 
 
-def headers_param(api_key) -> dict:
+def headers_param(auth_token) -> dict:
     return {
-        "api-key": api_key,
+        "Authorization": f"Bearer {auth_token}",
         "Content-Type": "application/json"
     }
 
 
-def response_handler(request_type, response, url, body, redirect_data=None):
-    if response["status"] == "ok":
-        if request_type == "pay":
-            return gateway_pay_response(request_type, response, url, body, redirect_data)
-        elif request_type == "status":
-            return gateway_status_response(response, url, body)
-        return None
-    else:
-        return gateway_decline_response(response, url, body)
+def database_insert(data: dict, bearer_token: str, jwt_token: str):
+    transaction_id = data.get("id")
 
-
-def database_insert(data, bearer_token):
-    token = data.get("orderId")
-    if token:
-        db.insert_token(token, bearer_token)
+    if transaction_id:
+        db.insert_token(transaction_id, bearer_token, jwt_token)
         db.delete_old_tokens()
 

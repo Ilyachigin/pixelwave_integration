@@ -1,12 +1,14 @@
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
 
 
 class StatusParams(BaseModel):
     gateway_token: str
 
+class SettingsParams(BaseModel):
+    auth_token: str
+
 class GatewayStatus(BaseModel):
-    settings: Optional[Dict[str, Any]]
+    settings: SettingsParams
     payment: StatusParams
     method_name: str
 
